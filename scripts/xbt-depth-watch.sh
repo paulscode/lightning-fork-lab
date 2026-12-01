@@ -79,7 +79,7 @@ try:
         attention.append(f"Recommended largest swap is now {rec:,} sats "
                          f"(baseline {baseline:,}).")
 except Exception as e:
-    attention.append(f"NonKYC's BTCB2_BTC book could not be read ({e}).")
+    attention.append(f"NonKYC's BTCB2_BTC book could not be read ({text(e)}).")
 
 usdt_last = None
 for pair, n in (('BTCB2_BTC', 'nk-btc.json'), ('BTCB2_USDT', 'nk-usdt.json')):
@@ -115,7 +115,8 @@ if 'lastPrice' in mexc:
 xg = load('xeggex.json') or {}
 if xg.get('symbol') or xg.get('lastPrice'):
     attention.append("Xeggex now lists BTCB2_USDT.")
-nx = (load('neoxa.json') or {}).get('ticker') or {}
+nx = (load('neoxa.json') or {}).get('ticker')
+nx = nx if isinstance(nx, dict) else {}
 if nx.get('bestBid') or nx.get('bestAsk'):
     attention.append("Neoxa's BTCB2_BTC book is non-empty again. Do not use "
                      "it: the exchange was breached.")

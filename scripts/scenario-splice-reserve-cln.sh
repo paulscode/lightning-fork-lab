@@ -63,11 +63,21 @@ lf_pays() {
 		fail "Lightning Fork could not pay $1 sat ($2)"
 }
 # no_trouble SINCE: nothing refused or failed on either side.
+# One warning is known and let through: Core Lightning's own channel_update
+# for a scid not yet announced carries dont_forward, which Lightning Fork, as
+# upstream lnd, doesn't know and replays to it in gossip; Core Lightning then
+# warns "Do not set DONT_FORWARD on public channel_updates". Any other
+# warning, either way, fails.
 no_trouble() {
 	! has sp-lf "$1" 'unable to handle upstream add|Sending Error|Sending Warning|force clos' ||
 		fail "Lightning Fork refused an update or sent an error or warning"
-	! has sp-cln "$1" 'Peer permanent failure|peer_(out|in) WIRE_(ERROR|WARNING)' ||
-		fail "Core Lightning failed the channel or exchanged an error or warning"
+	! has sp-cln "$1" 'Peer permanent failure|peer_(out|in) WIRE_ERROR|peer_in WIRE_WARNING' ||
+		fail "Core Lightning failed the channel or exchanged an error"
+	[ "$(docker logs --since "$1" sp-lf 2>&1 | grep 'Received Warning' | grep -c -v 'Do not set DONT_FORWARD on public channel_updates')" = 0 ] ||
+		fail "Core Lightning sent Lightning Fork a warning"
+	if has sp-lf "$1" 'Received Warning.*DONT_FORWARD'; then
+		echo "  (Core Lightning warned about its own dont_forward channel_update, replayed by Lightning Fork's gossip: the known one)"
+	fi
 	cln_normal || fail "Core Lightning's channel is $(cln listpeerchannels | jq -r '.channels[0].state')"
 }
 
