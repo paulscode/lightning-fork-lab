@@ -6,7 +6,8 @@
 # and recommends a largest swap by one rule: at most 10% of the BTC sitting
 # within 2% of the middle price, on the thinner side of the book, rounded down
 # to 10,000 sats. It also checks NonKYC's USDT market, CoinCodex's XBT price
-# and a few exchanges for a new BTCB2 listing.
+# and a few exchanges' APIs for a new BTCB2 listing. (CoinCodex's page names
+# exchanges in its generic text, so it is not searched for them.)
 #
 # Prints one "No change" line when nothing calls for action, else a report
 # headed ATTENTION. Fetched data is untrusted; it is only parsed as JSON or
@@ -26,7 +27,6 @@ get cc.json 'https://coincodex.com/api/coincodex/get_coin/BTCB21' >"$D/cc.code"
 get cg.json 'https://api.coingecko.com/api/v3/search?query=blake2b' >"$D/cg.code"
 get mexc.json 'https://api.mexc.com/api/v3/ticker/24hr?symbol=BTCB2USDT' >"$D/mexc.code"
 get xeggex.json 'https://api.xeggex.com/api/v2/market/getbysymbol/BTCB2_USDT' >"$D/xeggex.code"
-get cc-page.html 'https://coincodex.com/convert/bitcoin-blake2b/usd/' >"$D/cc-page.code"
 get neoxa.json 'https://neoxa.exchange/api/exchange/ticker/BTCB2_BTC' >"$D/neoxa.code"
 
 python3 -I - "$D" "$BASELINE" <<'EOF'
@@ -100,15 +100,6 @@ if 'lastPrice' in mexc:
 xg = load('xeggex.json') or {}
 if xg.get('symbol') or xg.get('lastPrice'):
     attention.append("Xeggex now lists BTCB2_USDT.")
-try:
-    page = open(os.path.join(d, 'cc-page.html'), errors='replace').read().lower()
-    seen = [x for x in ('nonkyc', 'xeggex', 'mexc', 'exbitron', 'tradeogre',
-                        'safetrade', 'coinex', 'bitmart', 'klingex', 'neoxa')
-            if x in page]
-    if seen:
-        facts.append("Names on CoinCodex's XBT page: " + ", ".join(seen))
-except Exception:
-    pass
 nx = (load('neoxa.json') or {}).get('ticker') or {}
 if nx.get('bestBid') or nx.get('bestAsk'):
     attention.append("Neoxa's BTCB2_BTC book is non-empty again. Do not use "
