@@ -10,8 +10,9 @@
 # exchanges in its generic text, so it is not searched for them.)
 #
 # Prints one "No change" line when nothing calls for action, else a report
-# headed ATTENTION. Fetched data is untrusted; it is only parsed as JSON or
-# searched for names.
+# headed ATTENTION. Fetched data is untrusted: it is only parsed as JSON, a
+# reply of the wrong shape counts as no answer, and the few strings printed
+# are cut short and stripped of control characters.
 #
 #   bash scripts/xbt-depth-watch.sh [BASELINE_SATS]   (default 150000)
 set -uo pipefail
@@ -33,17 +34,28 @@ python3 -I - "$D" "$BASELINE" <<'EOF'
 import json, os, re, sys
 d, baseline = sys.argv[1], int(sys.argv[2])
 def load(n):
+    # Only a JSON object counts: anything else is no answer.
     try:
-        return json.load(open(os.path.join(d, n)))
+        v = json.load(open(os.path.join(d, n)))
+        return v if isinstance(v, dict) else None
     except Exception:
         return None
+def num(v):
+    try:
+        f = float(v)
+        return f if f == f and f not in (float('inf'), float('-inf')) else 0.0
+    except Exception:
+        return 0.0
+def text(v):
+    return ''.join(c for c in str(v)[:40] if c.isprintable())
 attention, facts = [], []
 
 book = load('book.json')
 rec = None
 try:
-    bids = [(float(x['price']), float(x['quantity'])) for x in book['bids']]
-    asks = [(float(x['price']), float(x['quantity'])) for x in book['asks']]
+    # Best first, whatever order the reply came in.
+    bids = sorted(((float(x['price']), float(x['quantity'])) for x in book['bids']), reverse=True)
+    asks = sorted((float(x['price']), float(x['quantity'])) for x in book['asks'])
     mid = (bids[0][0] + asks[0][0]) / 2
     spread = (asks[0][0] - bids[0][0]) / mid * 100
     bid2 = sum(p * q for p, q in bids if p >= mid * 0.98)
@@ -75,25 +87,28 @@ for pair, n in (('BTCB2_BTC', 'nk-btc.json'), ('BTCB2_USDT', 'nk-usdt.json')):
     if not m.get('isActive'):
         attention.append(f"NonKYC {pair} is not active or did not answer.")
     else:
-        facts.append(f"NonKYC {pair}: last {m.get('lastPrice')}, 24h volume {m.get('volume')} BTCB2")
+        facts.append(f"NonKYC {pair}: last {text(m.get('lastPrice'))}, 24h volume {text(m.get('volume'))} BTCB2")
         if pair == 'BTCB2_USDT':
-            usdt_last = float(m.get('lastPrice') or 0)
+            usdt_last = num(m.get('lastPrice'))
 
 cc = load('cc.json') or {}
-if cc.get('slug') != 'bitcoin-blake2b':
-    attention.append("CoinCodex BTCB21 did not answer as bitcoin-blake2b "
+if not cc:
+    attention.append("CoinCodex did not answer.")
+elif cc.get('slug') != 'bitcoin-blake2b':
+    attention.append("CoinCodex BTCB21 answered for another coin "
                      "(its symbol BTCB2 is another coin; check the code).")
 else:
-    p = float(cc.get('last_price_usd') or 0)
-    facts.append(f"CoinCodex XBT ${p:.2f}, 24h volume ${float(cc.get('volume_24_usd') or 0):,.0f}")
+    p = num(cc.get('last_price_usd'))
+    facts.append(f"CoinCodex XBT ${p:.2f}, 24h volume ${num(cc.get('volume_24_usd')):,.0f}")
     if usdt_last and p and abs(p - usdt_last) / usdt_last > 0.05:
         attention.append(f"CoinCodex (${p:.2f}) and NonKYC USDT ({usdt_last}) "
                          "are more than 5% apart.")
 
 cg = load('cg.json') or {}
-if cg.get('coins'):
+if isinstance(cg.get('coins'), list) and cg['coins']:
     attention.append("CoinGecko now has BLAKE2b results: "
-                     + ", ".join(c.get('id', '?') for c in cg['coins'][:5]))
+                     + ", ".join(text(c.get('id', '?')) if isinstance(c, dict) else '?'
+                                 for c in cg['coins'][:5]))
 mexc = load('mexc.json') or {}
 if 'lastPrice' in mexc:
     attention.append("MEXC now lists BTCB2USDT.")

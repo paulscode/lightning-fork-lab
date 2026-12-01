@@ -4,25 +4,37 @@
 # lost in each direction, and payments at the reserve boundary.
 #
 # 1. Lightning Fork's splice_locked lost: Core Lightning completes the lock
-#    from Lightning Fork's channel_reestablish and keeps the opening reserves
-#    for that connection. Its balance (100,000 sat) sits between the opening
-#    reserve (10,000) and the splice's (160,000); the port holds its own
-#    sends to the splice's reserve there, so it sends nothing Lightning Fork
-#    could refuse. Lightning Fork's payments must go through, with no error.
+#    from Lightning Fork's channel_reestablish. Its balance (100,000 sat)
+#    sits between the opening reserve (10,000) and the splice's (160,000),
+#    and it holds its own sends to the splice's reserve on that connection,
+#    so it sends nothing Lightning Fork could refuse (Lightning Fork's
+#    leniency toward a peer that does is in scenario-splice-reserve.sh).
+#    Lightning Fork's payments must go through, with no error or warning.
 # 2. Core Lightning's splice_locked lost: Lightning Fork completes the lock
-#    from Core Lightning's channel_reestablish. Its payments must go through,
-#    with no error from Core Lightning.
+#    from Core Lightning's channel_reestablish. Core Lightning, at 140,000,
+#    holds its sends to the new reserve (310,000) until Lightning Fork's
+#    payments take it past it; payments both ways, no error or warning.
 #
-# Both splices are 15,000,000: Lightning Fork's lock depth grows with a
-# splice's size, and a small one locks before the 6th block the scenario
-# holds back.
+# Both splices are 15,000,000 sat, which Lightning Fork locks at depth 6 (a
+# small one locks sooner). The lost message: see lose_lock.
 #
-# The lost message: see lose_lock. Both splices are 15,000,000 sat.
+# Core Lightning v26.06.10-blake2b.2 aborts on its first start after the
+# kill in case 1 (channel_scid_map_add, from depthcb_update_scid); that one
+# crash is noted and the node started again. Any other fails the scenario.
 #
 #   LF_IMAGE=paulscode/lightning-fork:0.21.8-beta-blake2b.24.2 \
 #     CLN_IMAGE=cln-blake2b-release:v9 bash scripts/scenario-splice-reserve-cln.sh
+#
+# (cln-blake2b-release:v9 is make cln-release CLN_RELEASE=v26.06.10-blake2b.2,
+# retagged.)
 set -euo pipefail
+CLN_IMAGE=${CLN_IMAGE:-cln-blake2b-release:v9}
 source "$(dirname "$0")/splice-lib.sh"
+
+# has NODE SINCE PATTERN: whether NODE logged PATTERN since SINCE. grep -c
+# reads the whole log, so docker logs is never cut off mid-write (a SIGPIPE
+# under pipefail would read as "not found").
+has() { [ "$(docker logs --since "$2" "$1" 2>&1 | grep -c -E -- "$3")" -gt 0 ]; }
 
 FLAGS=(--protocol.splice-peer-input-confs=6)
 lf_chan()  { lf listchannels | jq -r ".channels[0].$1"; }
@@ -40,30 +52,30 @@ same_funding() { [ "$(cln_chan funding_txid)" = "$(lf_chan channel_point | cut -
 cln_pays() {
 	local inv
 	inv=$(lf addinvoice --amt "$1" | jq -r .payment_request)
-	cln pay "$inv" 2>/dev/null | grep -q '"status": "complete"' ||
+	[ "$(cln pay "$inv" 2>/dev/null | grep -c '"status": "complete"')" -gt 0 ] ||
 		fail "Core Lightning could not pay $1 sat ($2)"
 }
 # lf_pays SATS LABEL: Lightning Fork pays an invoice of Core Lightning's.
 lf_pays() {
 	local inv
 	inv=$(cln invoice "$(($1 * 1000))" "rc-$2-$RANDOM" x | jq -r .bolt11)
-	lf payinvoice --force --timeout 60s "$inv" 2>&1 | grep -q SUCCEEDED ||
+	[ "$(lf payinvoice --force --timeout 60s "$inv" 2>&1 | grep -c SUCCEEDED)" -gt 0 ] ||
 		fail "Lightning Fork could not pay $1 sat ($2)"
 }
 # no_trouble SINCE: nothing refused or failed on either side.
 no_trouble() {
-	! docker logs --since "$1" sp-lf 2>&1 | grep -E 'unable to handle upstream add|Sending Error|force clos' ||
-		fail "Lightning Fork refused an update or sent an error"
-	! docker logs --since "$1" sp-cln 2>&1 | grep -E 'Peer permanent failure|peer_out WIRE_ERROR|peer_in WIRE_ERROR|peer_out WIRE_WARNING' ||
-		fail "Core Lightning failed the channel or exchanged an error"
+	! has sp-lf "$1" 'unable to handle upstream add|Sending Error|Sending Warning|force clos' ||
+		fail "Lightning Fork refused an update or sent an error or warning"
+	! has sp-cln "$1" 'Peer permanent failure|peer_(out|in) WIRE_(ERROR|WARNING)' ||
+		fail "Core Lightning failed the channel or exchanged an error or warning"
 	cln_normal || fail "Core Lightning's channel is $(cln listpeerchannels | jq -r '.channels[0].state')"
 }
 
 # Who has sent its splice_locked, and who has completed the lock, since $1.
-lf_sent()   { docker logs --since "$1" sp-lf 2>&1 | grep -q 'Sending SpliceLocked'; }
-lf_done()   { docker logs --since "$1" sp-lf 2>&1 | grep -q 'locked at'; }
-cln_sent()  { docker logs --since "$1" sp-cln 2>&1 | grep -q 'peer_out WIRE_SPLICE_LOCKED'; }
-cln_done()  { cln_sent "$1" && docker logs --since "$1" sp-cln 2>&1 | grep -q 'peer_in WIRE_SPLICE_LOCKED'; }
+lf_sent()   { has sp-lf "$1" 'Sending SpliceLocked'; }
+lf_done()   { has sp-lf "$1" 'locked at'; }
+cln_sent()  { has sp-cln "$1" 'peer_out WIRE_SPLICE_LOCKED'; }
+cln_done()  { cln_sent "$1" && has sp-cln "$1" 'peer_in WIRE_SPLICE_LOCKED'; }
 
 # lose_lock LOSER OTHER: the splice locks with LOSER's splice_locked lost.
 # LOSER is paused and the blocks for both sides' lock depth are mined at
@@ -88,7 +100,7 @@ lose_lock() {
 	sleep 2
 	docker kill "sp-$other" >/dev/null
 	if [ "$other" = cln ]; then
-		! docker logs --since "$since" sp-cln 2>&1 | grep -q 'peer_in WIRE_SPLICE_LOCKED' ||
+		! has sp-cln "$since" 'peer_in WIRE_SPLICE_LOCKED' ||
 			fail "Core Lightning read Lightning Fork's splice_locked before it was killed"
 	else
 		! lf_done "$since" || fail "Lightning Fork completed the lock before it was killed"
@@ -124,14 +136,15 @@ pass "Lightning Fork locked; Core Lightning sent its splice_locked and never got
 step "splice-reserve-cln 1: reconnecting, Core Lightning completes the lock at the reestablish"
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker start sp-cln >/dev/null
-# v26.06.10-blake2b.2 has been seen to abort once on this start, replaying
-# the block that confirmed the splice (channel_scid_map_add, from
-# depthcb_update_scid); the next start goes on. Noted, and started again.
+# v26.06.10-blake2b.2 aborts on this start, replaying the block that
+# confirmed the splice (channel_scid_map_add, from depthcb_update_scid); the
+# next start goes on. That crash alone is noted and the node started again.
 sleep 20
 if [ "$(docker inspect -f '{{.State.Running}}' sp-cln)" != true ]; then
-	echo "  NOTE: Core Lightning exited ($(docker inspect -f '{{.State.ExitCode}}' sp-cln)) on its first start after the kill; starting it again"
-	docker logs sp-cln 2>&1 | grep -m1 'FATAL SIGNAL' || true
-	docker logs sp-cln 2>&1 | grep -m1 'backtrace: ./lightningd/channel.h' || true
+	has sp-cln "$since" 'FATAL SIGNAL' && has sp-cln "$since" 'channel_scid_map_add' &&
+		has sp-cln "$since" 'depthcb_update_scid' ||
+		fail "Core Lightning exited ($(docker inspect -f '{{.State.ExitCode}}' sp-cln)) on its first start after the kill, not with the known abort"
+	echo "  NOTE: Core Lightning aborted on its first start after the kill (channel_scid_map_add, the known crash); starting it again"
 	docker start sp-cln >/dev/null
 fi
 wait_for "Core Lightning back" 120 cln_synced2
@@ -168,11 +181,13 @@ since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 docker start sp-lf >/dev/null
 wait_for "Lightning Fork synced" 120 lf_synced
 reconnect
-wait_for "Lightning Fork completes at the reestablish" 90 sh -c "docker logs --since $since sp-lf 2>&1 | grep -q 'locked at'"
+wait_for "Lightning Fork completes at the reestablish" 90 lf_done "$since"
 wait_for "both on the splice's funding" 90 same_funding
 pass "both on the splice's funding"
 
 step "splice-reserve-cln 2: payments both ways"
+[ "$(cln_chan our_reserve_msat)" = 310000000 ] || fail "Core Lightning's own reserve is $(cln_chan our_reserve_msat)"
+[ "$(cln_chan spendable_msat)" = 0 ] || fail "Core Lightning can spend $(cln_chan spendable_msat) under the splice's reserve"
 # Core Lightning holds 140,000, under the splice's 310,000: Lightning
 # Fork's payments take it past it before it pays back.
 lf_pays 20000 "2a"
