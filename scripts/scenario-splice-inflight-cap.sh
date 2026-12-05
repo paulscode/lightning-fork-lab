@@ -55,6 +55,7 @@ our_max_htlc() {
 }
 
 step "inflight-cap: a channel of 1,000,000 sat"
+run_since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 for n in sp-lf sp-lf2; do docker rm -f $n >/dev/null 2>&1 || true; docker volume rm -f $n-data >/dev/null 2>&1 || true; done
 start_lf sp-lf "${FLAGS[@]}"; LF_IMAGE=$LF2_IMAGE start_lf sp-lf2 "${FLAGS[@]}"; sleep 5
 mine_b2b 1; both_synced
@@ -88,10 +89,12 @@ pass "locked at 2,000,000"
 step "inflight-cap: the first connection after the lock"
 since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 reconnect
-docker logs --since "$since" sp-lf 2>&1 | grep 'splice in-flight caps now' | head -1 || true
+if [ "$EXPECT" = new ]; then
+	wait_for "the caps applied with a floor" 30 sh -c "docker logs --since $since sp-lf 2>&1 | grep -q 'our HTLCs keep the earlier one on this connection'"
+fi
 st=$(keysend 1200000)
 echo "  1,200,000 on this connection: ${st:-no status}"
-[ "$st" = SUCCEEDED ] && fail "sp-lf paid above the earlier cap on the connection it rose at"
+[ "$st" = FAILED ] || fail "expected the 1,200,000 payment to fail on the connection the cap rose at, got '${st:-no status}'"
 pass "sp-lf's HTLCs keep the earlier cap on this connection"
 
 step "inflight-cap: the next connection"
@@ -111,7 +114,7 @@ else
 fi
 
 for n in sp-lf sp-lf2; do
-	docker logs --since "$since" $n 2>&1 | grep -E 'unable to handle upstream add|Sending Error|max pending' &&
+	docker logs --since "$run_since" $n 2>&1 | grep -E 'unable to handle upstream add|Sending Error|ForceClose|force clos' &&
 		fail "$n refused an update"
 done
 lf listchannels | jq -e '.channels[0].active' >/dev/null || fail "channel inactive"
