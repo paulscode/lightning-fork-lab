@@ -45,7 +45,8 @@ reconnect() {
 # keysend SATS: sp-lf pays sp-lf2 in one HTLC; prints the result's status.
 keysend() {
 	lf sendpayment --dest "$p2" --amt "$1" --keysend --max_parts 1 \
-		--timeout 60s --json 2>&1 | sed -n 's/^    "status": "\([A-Z_]*\)",*$/\1/p' | tail -1 || true
+		--timeout 60s --json 2>&1 | sed '/^\[lncli\]/d' |
+		jq -r '.status // empty' 2>/dev/null | tail -1 || true
 }
 # our_max_htlc: sp-lf's channel_update max_htlc for the channel, in msat.
 our_max_htlc() {
