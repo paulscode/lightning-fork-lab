@@ -55,6 +55,25 @@ mine_sha() {
     sha -rpcwallet=lab generatetoaddress "$n" "$addr" >/dev/null
 }
 
+# chains_bursty [BLOCKS]: succeeds when either chain's last BLOCKS blocks
+# (default 12) were mined in a burst, averaging under a minute apart. The
+# bridge refuses quotes as chain_unmeasured after such a burst even when its
+# status lists no refusals: status asks only whether spacing can be measured,
+# while a quote also fails on a surge in block rate or on spacing that leaves
+# no safe CLTV. scripts/pace-blocks.sh then fixes it.
+chains_bursty() {
+    local n=${1:-12} cli tip h t0 t1
+    for cli in b2b sha; do
+        tip=$($cli getblockcount)
+        [ "$tip" -gt "$n" ] || return 0
+        h=$($cli getblockhash $((tip - n)))
+        t0=$($cli getblockheader "$h" | jq -r .time)
+        t1=$($cli getblockheader "$($cli getbestblockhash)" | jq -r .time)
+        [ $((t1 - t0)) -ge $((n * 60)) ] || return 0
+    done
+    return 1
+}
+
 # header_width HEIGHT -> byte width of the header at that height on knots-b2b.
 header_width() {
     local h; h=$(b2b getblockhash "$1")

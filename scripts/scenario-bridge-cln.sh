@@ -7,9 +7,9 @@
 #
 # Needs `make bridge-setup` and `make cln` first, and lf1 running with
 # docker-compose.bridge.yml layered on. Core Lightning's two channels with lf1
-# are opened here, one from each side. Unless the bridge already quotes, both
-# chains are then paced (scripts/pace-blocks.sh) and lf1 restarted, so the
-# bridge measures block spacing from the paced blocks.
+# are opened here, one from each side. After blocks mined in a burst, or while
+# the bridge refuses, both chains are then paced (scripts/pace-blocks.sh) and
+# lf1 restarted, so the bridge measures block spacing from the paced blocks.
 #
 # What it covers: a Bitcoin invoice paid by Core Lightning, after the five
 # payer checks of lightning-fork-bridge's docs/payer-api.md (section 2.2) run
@@ -181,9 +181,14 @@ if [ "$opened" = 1 ]; then
 	wait_for "lf1's channels with cln active" 180 sh -c "[ \"\$($COMPOSE exec -T lf1 lncli --network=regtest --rpcserver=127.0.0.1:10009 listchannels | jq --arg p $CLN '[.channels[] | select(.active and .remote_pubkey == \$p)] | length')\" -ge 2 ]"
 fi
 # Blocks mined in a burst, here or by bridge-setup, read to the bridge as a
-# chain running far too fast, so pace both chains unless it already quotes.
-if [ "$opened" = 1 ] || ! status | jq -e '(.refusals | length) == 0' >/dev/null 2>&1; then
+# chain running far too fast, so pace both chains after one. Status alone
+# can't tell: it shows no refusal while quotes still fail as chain_unmeasured
+# (see chains_bursty).
+if [ "$opened" = 1 ] || chains_bursty || ! status | jq -e '(.refusals | length) == 0' >/dev/null 2>&1; then
 	bash scripts/pace-blocks.sh
+	# Pacing moves the chains' clock hours ahead, which ages a fixed rate past
+	# what the bridge allows, so set it again.
+	lf1 bridge setrate 1.0 >/dev/null
 	# The bridge samples each tip as it polls, so it sees few of a burst of
 	# paced blocks; it reads the last 150 only as it starts.
 	$COMPOSE restart lf1 >/dev/null 2>&1
