@@ -3,11 +3,12 @@
 # (contrib/cln-chain-identity) has landed upstream, so nothing is applied.
 FROM ubuntu:24.04 AS builder
 ARG CLN_REPO=https://github.com/privkeyio/lightning
-# blake2b-unified after the flag day, on v26.06.9: option_blake2b is 512 and
-# option_unified_sigs 514. The previous pin, 24d02731, was the base the
-# chain-identity series targeted and still advertised bit 68, so a current
-# Lightning Fork hangs up on it.
-ARG CLN_REF=c774ad19d1fa2b8d8b77914e13853e6f69f1f33f
+# v26.06.10-blake2b.3 (blake2b-unified): option_blake2b is 512 and
+# option_unified_sigs 514, with the splice restart fix (.3). Earlier pins:
+# c774ad19 (v26.06.9, the first after the flag day), and 24d02731, the base
+# the chain-identity series targeted, which still advertised bit 68, so a
+# current Lightning Fork hangs up on it.
+ARG CLN_REF=39d59707b1f202e8a523f19e66bad17c429b6d26
 ENV DEBIAN_FRONTEND=noninteractive
 RUN apt-get update && apt-get install -y --no-install-recommends \
         autoconf automake build-essential git libtool libsqlite3-dev \
