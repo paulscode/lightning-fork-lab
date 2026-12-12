@@ -75,6 +75,24 @@ st=$(on sp-pay offer pay --invoice "$lni" 2>&1 | jq -r '[.. | .amount_msat? // e
 [ "$st" = 50000 ] || fail "sp-pay's payment failed"
 pass "sp-pay fetched and paid 50000 msat"
 
+step "no issuer id: a plain payment to the issuer fails as unknown"
+# Paying an invoice's hash straight to a node, not over the invoice's blinded
+# path, must not settle: if it did, a successful payment would show that
+# node issued the offer.
+out=$(on sp-pay offer fetchinvoice "$lno" --amount_msat 40000 2>&1 || true)
+lni=$(echo "$out" | jq -r '[.. | .bolt12? // empty] | first // empty' 2>/dev/null || true)
+[[ "$lni" == lni1* ]] || fail "sp-pay got no second invoice: $(echo "$out" | tr -d '\n' | cut -c1-200)"
+hash=$(on sp-pay offer decode "$lni" | jq -r '.invoice.payment_hash')
+[ -n "$hash" ] && [ "$hash" != null ] || fail "no payment hash in the decoded invoice"
+direct=$(on sp-pay sendpayment --dest "$iss" --amt 40 --payment_hash "$hash" \
+	--final_cltv_delta 80 --timeout 60s --json 2>&1 || true)
+echo "$direct" | grep -q '"status": *"SUCCEEDED"' && fail "a plain payment to sp-iss settled the invoice"
+echo "$direct" | grep -q 'INCORRECT_PAYMENT_DETAILS' ||
+	fail "expected an unknown-payment failure: $(echo "$direct" | tr -d '\n' | tail -c 300)"
+st=$(on sp-pay offer pay --invoice "$lni" 2>&1 | jq -r '[.. | .amount_msat? // empty] | first // empty' 2>/dev/null || true)
+[ "$st" = 40000 ] || fail "the same invoice paid over its path failed"
+pass "paid straight to sp-iss it failed as unknown; over its path it paid 40000 msat"
+
 step "no issuer id: Core Lightning pays"
 # Core Lightning can't connect to an issuer the offer doesn't name, so the
 # invoice goes back over its reply path, which starts at sp-cln: sp-iss needs
