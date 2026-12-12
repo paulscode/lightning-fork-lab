@@ -14,6 +14,14 @@
 #
 #   LF_IMAGE=lightning-fork:perfunding bash scripts/scenario-splice-perfunding.sh
 #   LF_IMAGE=lightning-fork:capfix2 EXPECT=old bash scripts/scenario-splice-perfunding.sh
+#
+# CASE=splicein, the cost side: sp-lf opens 1,000,000 sat pushing 300,000 to
+# sp-lf2 and splices in 1,000,000, left unconfirmed. While it is pending,
+# sp-lf2 pays sp-lf down to about 15,000 sat: between the opening's reserve
+# (10,000) and the splice's (20,000). The release rule checks the pending
+# splice's commitment against the current reserve and lets it through
+# (EXPECT=old); per-funding reserves hold it to the splice's and refuse it at
+# sp-lf2 (EXPECT=new).
 set -euo pipefail
 source "$(dirname "$0")/splice-lib.sh"
 
@@ -42,9 +50,40 @@ b2b -rpcwallet=lab sendtoaddress "$(lf newaddress p2wkh | jq -r .address)" 2 >/d
 mine_b2b 6; both_synced
 p2=$(l2 getinfo | jq -r .identity_pubkey)
 lf connect "$p2@sp-lf2:9735" >/dev/null; sleep 2
-lf openchannel --node_key "$p2" --local_amt 1000000 --sat_per_vbyte 2 >/dev/null
+push=0; [ "${CASE:-spliceout}" = splicein ] && push=300000
+lf openchannel --node_key "$p2" --local_amt 1000000 --push_amt "$push" --sat_per_vbyte 2 >/dev/null
 mine_b2b 6; both_synced; active
 pass "open: reserve $(c1 local_constraints.chan_reserve_sat) sat"
+
+CASE=${CASE:-spliceout}
+if [ "$CASE" = splicein ]; then
+	step "per-funding (splice-in): sp-lf adds 1,000,000, left unconfirmed"
+	docker exec -d sp-lf sh -c "lncli --network=regtest --rpcserver=127.0.0.1:10009 splice in --chan_point $(c1 channel_point) --amt 1000000 --sat_per_vbyte 2 > /tmp/s.log 2>&1"
+	wait_for "splice broadcast" 60 sh -c "docker exec sp-lf grep -q '\"broadcast\"' /tmp/s.log"
+	sleep 3
+	p1=$(lf getinfo | jq -r .identity_pubkey)
+	bal2=$(l2 listchannels | jq -r '.channels[0].local_balance')
+	amt=$((bal2 - 15000))
+	echo "  sp-lf2 balance $bal2 sat; paying sp-lf $amt while the splice is pending"
+	st=$(docker exec sp-lf2 lncli --network=regtest --rpcserver=127.0.0.1:10009 sendpayment --dest "$p1" --amt "$amt" --keysend --max_parts 1 --timeout 60s --json 2>&1 | sed '/^\[lncli\]/d' | jq -r '.status // empty' 2>/dev/null | tail -1 || true)
+	echo "  result: ${st:-no status}"
+	if [ "$EXPECT" = new ]; then
+		[ "$st" = SUCCEEDED ] && fail "paid below the pending splice's reserve with per-funding reserves"
+		pass "the pending splice's higher reserve already binds"
+	else
+		[ "$st" = SUCCEEDED ] || fail "the release rule refused a payment the current reserve allows"
+		pass "the release rule checks the pending splice against the current reserve"
+	fi
+	for n in sp-lf sp-lf2; do
+		docker logs --since "$run_since" $n 2>&1 | grep -E 'unable to handle upstream add|Sending Error|ForceClose|force clos' &&
+			fail "$n refused an update"
+	done
+	active
+	pass "nothing refused, the channel up"
+	echo
+	echo "splice-perfunding scenario (splicein, $EXPECT): all steps passed"
+	exit 0
+fi
 
 step "per-funding: sp-lf splices out 600,000"
 addr=$(lf newaddress p2wkh | jq -r .address)
